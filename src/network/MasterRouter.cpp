@@ -43,7 +43,9 @@ void MasterRouter::RouteToGameLogic(uint64_t sessionId, uint16_t msgType, const 
             auth.username = r.ReadString();
             auth.password = r.ReadString();
             auth.session_id = sessionId;
+            Logger::Debug("RouteToGameLogic: AUTHENTICATION session={} user={}", sessionId, auth.username);
             gameLogic_.OnAuthentication(auth);
+            Logger::Debug("RouteToGameLogic: AUTHENTICATION done session={} user={}", sessionId, auth.username);
             break;
         }
         case BinaryProtocol::MESSAGE_TYPE_CHAT_MESSAGE: {
@@ -114,6 +116,7 @@ void MasterRouter::RouteToGameLogic(uint64_t sessionId, uint16_t msgType, const 
             pos.velocity = velocity;
             pos.timestamp = timestamp;
             pos.session_id = sessionId;
+            Logger::Debug("RouteToGameLogic: PLAYER_POSITION player_id={} session={} pos=({:.2f},{:.2f},{:.2f})", player_id, sessionId, position.x, position.y, position.z);
             gameLogic_.OnPlayerPosition(pos);
             break;
         }
@@ -213,13 +216,12 @@ void MasterRouter::WireCallbacks() {
         w.WriteInt32(data.z);
         uint32_t vertSize = static_cast<uint32_t>(data.vertices.size() * sizeof(float));
         w.WriteUInt32(vertSize);
-        w.WriteBytes(reinterpret_cast<const uint8_t*>(data.vertices.data()), vertSize);
+        w.WriteRaw(reinterpret_cast<const uint8_t*>(data.vertices.data()), vertSize);
         uint32_t idxSize = static_cast<uint32_t>(data.indices.size() * sizeof(uint32_t));
         w.WriteUInt32(idxSize);
-        w.WriteBytes(reinterpret_cast<const uint8_t*>(data.indices.data()), idxSize);
+        w.WriteRaw(reinterpret_cast<const uint8_t*>(data.indices.data()), idxSize);
         w.WriteUInt32(data.lod);
-        auto buf = w.GetBuffer();
-        pool_.PushToWorker(static_cast<int>(session_id >> 48), session_id, buf);
+        pool_.PushToWorker(static_cast<int>(session_id >> 48), session_id, w.GetBuffer());
     });
     gameLogic_.SetSendCollisionResponseCallback([this](uint64_t session_id, const CollisionResult& result) {
         BinaryProtocol::BinaryWriter w;
@@ -254,8 +256,10 @@ void MasterRouter::WireCallbacks() {
         w.WriteVector3(data.position);
         w.WriteVector3(data.velocity);
         auto sids = gameLogic_.GetSessionsInRadius(data.position);
+        Logger::Debug("BroadcastPlayerPosition: player_id={} found {} sessions in radius", data.player_id, sids.size());
         for (auto sid : sids) {
             if (sid == data.session_id) continue;
+            Logger::Debug("BroadcastPlayerPosition: pushing to session {} (worker {})", sid, static_cast<int>(sid >> 48));
             pool_.PushToWorker(static_cast<int>(sid >> 48), sid, w.GetBuffer());
         }
     });

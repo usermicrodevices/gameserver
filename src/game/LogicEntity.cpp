@@ -131,11 +131,11 @@ GameEntity* LogicEntity::GetEntity(uint64_t entityId) {
     return entityManager_.GetEntity(entityId);
 }
 
-CollisionResult LogicEntity::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId) {
+CollisionResult LogicEntity::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId, std::chrono::milliseconds timeout) {
     if (!collisionSystem_) {
         return CollisionResult{false};
     }
-    return collisionSystem_->CheckCollision(position, radius, excludeEntityId);
+    return collisionSystem_->CheckCollision(position, radius, excludeEntityId, timeout);
 }
 
 int LogicEntity::GetActiveNPCCount() const { return npcManager_->GetNPCs().size(); }

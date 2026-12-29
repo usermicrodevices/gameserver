@@ -54,6 +54,7 @@ namespace BinaryProtocol {
         MESSAGE_TYPE_ENTITY_UPDATE = 401,
         MESSAGE_TYPE_ENTITY_DESPAWN = 402,
         MESSAGE_TYPE_ENTITY_BATCH_UPDATE = 403,
+        MESSAGE_TYPE_ENTITY_SYNC = 404,
 
         // NPC messages
         MESSAGE_TYPE_NPC_SPAWN = 500,

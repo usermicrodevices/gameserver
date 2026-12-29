@@ -193,11 +193,21 @@ namespace BinaryProtocol {
     }
 
     glm::vec3 BinaryReader::ReadVector3() {
-        return glm::vec3(ReadFloat(), ReadFloat(), ReadFloat());
+        // Read into locals in explicit order: the evaluation order of
+        // function arguments is unspecified, so glm::vec3(ReadFloat(), ...)
+        // could read z/y/x and mirror every position that crosses the wire.
+        float x = ReadFloat();
+        float y = ReadFloat();
+        float z = ReadFloat();
+        return glm::vec3(x, y, z);
     }
 
     glm::quat BinaryReader::ReadQuaternion() {
-        return glm::quat(ReadFloat(), ReadFloat(), ReadFloat(), ReadFloat());
+        float x = ReadFloat();
+        float y = ReadFloat();
+        float z = ReadFloat();
+        float w = ReadFloat();
+        return glm::quat(w, x, y, z);
     }
 
     nlohmann::json BinaryReader::ReadJson() {

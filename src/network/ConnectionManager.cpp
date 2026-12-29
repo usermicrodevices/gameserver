@@ -233,11 +233,21 @@ void ConnectionManager::onClientMessage(uint64_t sessionId, uint16_t type, const
 }
 
 void ConnectionManager::onClientClose(uint64_t sessionId) {
-    std::unique_lock<std::shared_mutex> lock(sessionsMutex_);
-    auto it = sessions_.find(sessionId);
-    if (it != sessions_.end()) {
-        it->second->Stop();
-        sessions_.erase(it);
+    bool hadSession = false;
+    {
+        std::unique_lock<std::shared_mutex> lock(sessionsMutex_);
+        auto it = sessions_.find(sessionId);
+        if (it != sessions_.end()) {
+            it->second->Stop();
+            sessions_.erase(it);
+            hadSession = true;
+        }
+    }
+    if (hadSession && masterSender_) {
+        // Tell the game logic that this session is gone so the player is
+        // marked offline and other clients receive a despawn instead of
+        // keeping a ghost model forever.
+        masterSender_(0, sessionId, BinaryProtocol::MESSAGE_TYPE_PLAYER_DISCONNECT, {});
     }
 }
 
@@ -364,6 +374,41 @@ nlohmann::json ConnectionManager::binaryToJson(uint16_t type, const std::vector<
             glm::vec3 vel = r.ReadVector3();
             return {{"msg","player_position"},{"timestamp",timestamp},{"player_id",player_id},{"x",pos.x},{"y",pos.y},{"z",pos.z},{"vx",vel.x},{"vy",vel.y},{"vz",vel.z}};
         }
+        case BinaryProtocol::MESSAGE_TYPE_PLAYER_POSITION_CORRECTION: {
+            glm::vec3 pos = r.ReadVector3();
+            glm::vec3 vel = r.ReadVector3();
+            uint64_t timestamp = r.ReadUInt64();
+            return {{"msg","player_position_correction"},{"timestamp",timestamp},
+                    {"x",pos.x},{"y",pos.y},{"z",pos.z},
+                    {"vx",vel.x},{"vy",vel.y},{"vz",vel.z}};
+        }
+        case BinaryProtocol::MESSAGE_TYPE_ENTITY_SYNC: {
+            uint64_t timestamp = r.ReadUInt64();
+            uint32_t count = r.ReadUInt32();
+            nlohmann::json entities = nlohmann::json::array();
+            for (uint32_t i = 0; i < count; ++i) {
+                std::string raw = r.ReadString();
+                nlohmann::json parsed = nlohmann::json::parse(raw, nullptr, false);
+                if (parsed.is_discarded()) entities.push_back(raw);
+                else entities.push_back(std::move(parsed));
+            }
+            return {{"msg","entity_sync"},{"timestamp",timestamp},{"entities",entities}};
+        }
+        case BinaryProtocol::MESSAGE_TYPE_PLAYER_UPDATE:
+        case BinaryProtocol::MESSAGE_TYPE_PLAYERS_UPDATE: {
+            uint64_t timestamp = r.ReadUInt64();
+            uint64_t player_id = r.ReadUInt64();
+            glm::vec3 pos = r.ReadVector3();
+            float yaw = r.ReadFloat();
+            float health = r.ReadFloat();
+            float max_health = r.ReadFloat();
+            std::string name = r.ReadString();
+            return {{"msg","player_update"},{"timestamp",timestamp},
+                    {"player_id",player_id},{"id",player_id},
+                    {"x",pos.x},{"y",pos.y},{"z",pos.z},
+                    {"yaw",yaw},{"health",health},{"max_health",max_health},
+                    {"name",name}};
+        }
         case BinaryProtocol::MESSAGE_TYPE_PLAYER_SPAWN: {
             uint64_t timestamp = r.ReadUInt64();
             uint64_t player_id = r.ReadUInt64();
@@ -462,7 +507,20 @@ void ConnectionManager::OnMasterPush(uint64_t sessionId, const std::vector<uint8
         }
         if (!session)
             Logger::Warn("ConnectionManager::OnMasterPush: session for ID {} not exists", sessionId);
-        else
+        else {
             sendToSession(session, data);
+            if (data.size() >= 16) {
+                BinaryProtocol::BinaryReader r(data.data(), data.size());
+                uint16_t type = r.ReadUInt16();
+                if (type == BinaryProtocol::MESSAGE_TYPE_AUTHENTICATION) {
+                    r.ReadUInt64(); // timestamp
+                    uint64_t playerId = r.ReadUInt64();
+                    if (playerId > 0) {
+                        session->SetPlayerId(playerId);
+                        session->Authenticate("");
+                    }
+                }
+            }
+        }
     }
 }

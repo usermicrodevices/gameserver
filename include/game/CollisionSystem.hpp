@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -113,7 +114,7 @@ public:
     void UnregisterChunk(int chunkX, int chunkZ);
     void ClearAllChunks();
 
-    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeId = 0);
+    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeId = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit, uint64_t excludeId = 0);
     std::vector<uint64_t> GetEntitiesInRadius(const glm::vec3& position, float radius);
 
@@ -138,7 +139,7 @@ private:
         glm::vec3(10000.0f, 1000.0f, 10000.0f)
     };
 
-    mutable std::mutex mutex_;
+    mutable std::timed_mutex mutex_;
 
     GridCellKey GetGridKey(const glm::vec3& position) const;
     void RemoveFromGrid(uint64_t entityId, const GridCellKey& oldKey);
@@ -165,6 +166,9 @@ private:
 
     void UpdateEntityInGrid(uint64_t entityId, const glm::vec3& oldPos, const glm::vec3& newPos);
 
+    // Caller must already hold mutex_.  Used by Update()/PerformContinuous...
+    // which hold the lock for the whole update pass.
+    std::vector<std::pair<uint64_t, uint64_t>> GetPotentialCollisionsUnlocked();
     void PerformContinuousCollisionDetection(float deltaTime);
     bool SweptSphereSphere(const glm::vec3& startA, const glm::vec3& endA, float radiusA,
                            const glm::vec3& startB, const glm::vec3& endB, float radiusB,

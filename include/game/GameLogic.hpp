@@ -54,7 +54,7 @@ public:
     GameEntity* GetEntity(uint64_t entityId);
     std::shared_ptr<Player> GetPlayer(uint64_t player_id);
 
-    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId = 0);
+    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit);
 
     void CreateLootEntity(const glm::vec3& position, std::shared_ptr<LootItem> item, int quantity);
@@ -139,7 +139,7 @@ public:
     std::mutex predictionMutex_;
     DatabaseService* dbService_ = nullptr;
     std::queue<std::pair<uint64_t, glm::vec3>> pendingWorldGeneration_;
-    std::mutex world_generation_mutex_;
+    std::timed_mutex world_generation_mutex_;
 
     std::function<void(uint64_t, const std::vector<uint8_t>&)> sendReplyCb_;
     std::function<std::vector<uint64_t>(const glm::vec3&, float)> getSessionIdsInRadiusCb_;

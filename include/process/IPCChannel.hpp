@@ -1,11 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <asio.hpp>
@@ -31,6 +33,9 @@ public:
     void Start(std::function<void(const IPCEnvelope&)> onMessage);
     void Stop();
 
+    void SetOffloadHandlers(bool on) { offload_ = on; }
+    void SetShouldOffload(std::function<bool(const IPCEnvelope&)> p) { shouldOffload_ = std::move(p); }
+
     void SendAsync(const IPCEnvelope& envelope);
     void SendSync(const IPCEnvelope& envelope);
 
@@ -42,13 +47,22 @@ private:
     asio::posix::stream_descriptor stream_;
     std::function<void(const IPCEnvelope&)> onMessage_;
     std::atomic<bool> stopped_{false};
+    std::atomic<bool> offload_{false};
+    std::function<bool(const IPCEnvelope&)> shouldOffload_;
 
-    std::deque<std::vector<uint8_t>> writeQueue_;
-    std::mutex writeMutex_;
-    bool writing_ = false;
+    std::thread handlerThread_;
+    std::mutex queueMutex_;
+    std::condition_variable queueCv_;
+    std::deque<IPCEnvelope> queue_;
+    bool handlerStopping_{false};
 
+    void handlerLoop();
     void doRead();
     void doWrite();
     static std::vector<uint8_t> encodeFrame(const IPCEnvelope& env);
     static IPCEnvelope decodeFrame(const uint8_t* data, size_t len);
+
+    std::deque<std::vector<uint8_t>> writeQueue_;
+    std::mutex writeMutex_;
+    bool writing_ = false;
 };
