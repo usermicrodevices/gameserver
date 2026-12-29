@@ -15,10 +15,16 @@ void ProcessWorker::Start() {
     asio::local::connect_pair(socket0, socket1);
     pid_ = fork();
     if (pid_ == 0) {
+        // Detach this process from the parent's epoll instance before touching
+        // any inherited asio descriptor.  Closing socket0 below deregisters
+        // that fd from the *shared* epoll if notify_fork has not been called
+        // yet; when the parent has already re-registered the same socket as
+        // an IPCChannel, the child's close silently removes the parent's
+        // registration and that worker channel stops receiving messages.
+        io_.notify_fork(asio::execution_context::fork_event::fork_child);
         socket0.close();
         masterFd_ = socket1.native_handle();
         socket1.release();
-        io_.notify_fork(asio::execution_context::fork_event::fork_child);
         throw std::runtime_error("worker_function");
     } else if (pid_ > 0) {
         socket1.close();
@@ -82,14 +88,31 @@ void ProcessPool::SetMasterMessageHandler(ProcessWorker::MasterMessageHandler ha
     masterHandler_ = std::move(handler);
 }
 
+void ProcessPool::SetGameLogicMessageHandler(std::function<void(const IPCEnvelope&)> handler) {
+    gameLogicHandler_ = std::move(handler);
+}
+
 void ProcessPool::onWorkerMessage(int workerId, const IPCEnvelope& env) {
+    uint16_t type = env.messageType;
+    const std::vector<uint8_t>* body = &env.payload;
+    std::vector<uint8_t> bodyBuf;
+    if (type == 0 && env.payload.size() >= 2) {
+        uint16_t lead = static_cast<uint16_t>((env.payload[0] << 8) | env.payload[1]);
+        if (lead != 0 && lead != 0xFFFF) {
+            type = lead;
+            bodyBuf.assign(env.payload.begin() + 2, env.payload.end());
+            body = &bodyBuf;
+        }
+    }
     if (masterHandler_) {
-        masterHandler_(workerId, env.correlationId, env.sessionId, env.messageType, env.payload);
+        masterHandler_(workerId, env.correlationId, env.sessionId, type, *body);
     }
 }
 
 void ProcessPool::onGameLogicMessage(const IPCEnvelope& env) {
-    if (masterHandler_) {
+    if (gameLogicHandler_) {
+        gameLogicHandler_(env);
+    } else if (masterHandler_) {
         masterHandler_(gameLogicWorkerId_, env.correlationId, env.sessionId, env.messageType, env.payload);
     }
 }
@@ -119,10 +142,15 @@ void ProcessPool::doSpawnWorkers() {
             int fd = w->GetMasterFd();
             auto channel = std::make_shared<IPCChannel>(io_, fd);
             int wid = w->GetId();
+            channel->SetOffloadHandlers(true);
+            channel->SetShouldOffload([](const IPCEnvelope& e) {
+                return e.messageType == BinaryProtocol::MESSAGE_TYPE_PLAYER_POSITION;
+            });
             channel->Start([this, wid](const IPCEnvelope& env) {
                 onWorkerMessage(wid, env);
             });
             w->SetChannel(channel);
+            Logger::Info("ProcessPool: IPC channel ready for worker {} fd={}", wid, fd);
         }
     }
 }
@@ -143,6 +171,10 @@ int ProcessPool::SpawnGameLogicWorker() {
         io_.notify_fork(asio::execution_context::fork_event::fork_parent);
         int fd = worker->GetMasterFd();
         auto channel = std::make_shared<IPCChannel>(io_, fd);
+        channel->SetOffloadHandlers(true);
+        channel->SetShouldOffload([](const IPCEnvelope& e) {
+            return e.messageType == BinaryProtocol::MESSAGE_TYPE_PLAYER_POSITION;
+        });
         channel->Start([this](const IPCEnvelope& env) {
             onGameLogicMessage(env);
         });

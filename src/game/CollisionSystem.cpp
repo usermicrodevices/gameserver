@@ -97,7 +97,7 @@ CollisionSystem::CollisionSystem() {
 }
 
 void CollisionSystem::SetGridCellSize(float size) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     if (size < 0.1f) size = 0.1f;
     if (size > 100.0f) size = 100.0f;
     gridCellSize_ = size;
@@ -109,7 +109,7 @@ void CollisionSystem::SetGridCellSize(float size) {
 }
 
 void CollisionSystem::SetWorldBounds(const BoundingBox& bounds) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     if (bounds.IsValid()) {
         worldBounds_ = bounds;
     }
@@ -119,7 +119,7 @@ bool CollisionSystem::RegisterEntity(uint64_t entityId, const BoundingSphere& bo
     if (entityId == 0) return false; // 0 is reserved for world
     if (!ValidateBounds(bounds)) return false;
     if (!ValidatePosition(bounds.center)) return false;
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     if (entities_.find(entityId) != entities_.end()) {
         return false;
     }
@@ -138,7 +138,7 @@ bool CollisionSystem::RegisterEntity(uint64_t entityId, const BoundingSphere& bo
 
 bool CollisionSystem::UpdateEntity(uint64_t entityId, const glm::vec3& position) {
     if (!ValidatePosition(position)) return false;
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     auto it = entities_.find(entityId);
     if (it == entities_.end() || !it->second.isValid) {
         return false;
@@ -155,7 +155,7 @@ bool CollisionSystem::UpdateEntity(uint64_t entityId, const glm::vec3& position)
 }
 
 bool CollisionSystem::UnregisterEntity(uint64_t entityId) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     auto it = entities_.find(entityId);
     if (it == entities_.end()) {
         return false;
@@ -170,7 +170,7 @@ bool CollisionSystem::UnregisterEntity(uint64_t entityId) {
 }
 
 const BoundingSphere* CollisionSystem::GetEntityBounds(uint64_t entityId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     auto it = entities_.find(entityId);
     if (it == entities_.end() || !it->second.isValid) {
         return nullptr;
@@ -179,12 +179,12 @@ const BoundingSphere* CollisionSystem::GetEntityBounds(uint64_t entityId) const 
 }
 
 bool CollisionSystem::IsEntityRegistered(uint64_t entityId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     return entities_.find(entityId) != entities_.end();
 }
 
 void CollisionSystem::RegisterChunk(const WorldChunk& chunk) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     uint64_t chunk_id = CalculateChunkId(chunk.GetChunkX(), chunk.GetChunkZ());
     if (chunks_.find(chunk_id) != chunks_.end()) {
         return;
@@ -204,21 +204,26 @@ void CollisionSystem::RegisterChunk(const WorldChunk& chunk) {
 }
 
 void CollisionSystem::UnregisterChunk(int chunkX, int chunkZ) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     uint64_t chunk_id = CalculateChunkId(chunkX, chunkZ);
     chunks_.erase(chunk_id);
 }
 
 void CollisionSystem::ClearAllChunks() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     chunks_.clear();
 }
 
-CollisionResult CollisionSystem::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeId) {
+CollisionResult CollisionSystem::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeId, std::chrono::milliseconds timeout) {
     if (!ValidatePosition(position) || radius < 0.0f) {
         return CollisionResult(); // Invalid input
     }
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
+    if (timeout == std::chrono::milliseconds::max()) {
+        lock.lock();
+    } else if (!lock.try_lock_for(timeout)) {
+        return CollisionResult(); // timed out: caller should not block
+    }
     CollisionResult result;
     BoundingSphere testSphere{position, radius};
     if (!testSphere.IsValid()) {
@@ -276,7 +281,7 @@ bool CollisionSystem::Raycast(const glm::vec3& origin, const glm::vec3& directio
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
 
     glm::vec3 normalizedDir = glm::normalize(direction);
     float closestDistance = maxDistance;
@@ -388,7 +393,7 @@ std::vector<uint64_t> CollisionSystem::GetEntitiesInRadius(const glm::vec3& posi
         return {};
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
 
     std::vector<uint64_t> entitiesInRadius;
     BoundingSphere testSphere{position, radius};
@@ -428,12 +433,12 @@ std::vector<uint64_t> CollisionSystem::GetEntitiesInRadius(const glm::vec3& posi
 }
 
 void CollisionSystem::UpdateBroadPhase() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
     CleanEmptyGridCells();
 }
 
 void CollisionSystem::Update(float deltaTime) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
 
     for (auto& [id, entity] : entities_) {
         if (!entity.isValid) continue;
@@ -477,8 +482,11 @@ size_t CollisionSystem::GetChunkCount() const { return chunks_.size(); }
 size_t CollisionSystem::GetGridCellCount() const { return spatialGrid_.size(); }
 
 std::vector<std::pair<uint64_t, uint64_t>> CollisionSystem::GetPotentialCollisions() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::timed_mutex> lock(mutex_);
+    return GetPotentialCollisionsUnlocked();
+}
 
+std::vector<std::pair<uint64_t, uint64_t>> CollisionSystem::GetPotentialCollisionsUnlocked() {
     std::vector<std::pair<uint64_t, uint64_t>> potentialCollisions;
 
     for (const auto& [cellKey, cell] : spatialGrid_) {
@@ -850,7 +858,7 @@ void CollisionSystem::BuildChunkCollisionData(CollisionChunk& chunk, const World
 }
 
 void CollisionSystem::UpdateEntityInGrid(uint64_t entityId, const glm::vec3& oldPos, const glm::vec3& newPos) {
-    std::lock_guard<std::mutex> lock(mutex_);  // Add lock
+    std::lock_guard<std::timed_mutex> lock(mutex_);
 
     auto entityIt = entities_.find(entityId);
     if (entityIt == entities_.end() || !entityIt->second.isValid) {
@@ -894,8 +902,10 @@ bool CollisionSystem::SweptSphereSphere(const glm::vec3& startA, const glm::vec3
 
 void CollisionSystem::PerformContinuousCollisionDetection(float deltaTime) {
     (void)deltaTime;
-    // Get all potential collision pairs (using the updated grid)
-    auto pairs = GetPotentialCollisions();
+    // Already called with mutex_ held by Update(); do not re-lock here
+    // (the mutex is not recursive and re-locking deadlocks the game loop,
+    // which then makes every CheckCollision() time out).
+    auto pairs = GetPotentialCollisionsUnlocked();
 
     // We'll store the first impact for each entity (simplest: stop at first collision)
     std::unordered_map<uint64_t, float> firstImpact;

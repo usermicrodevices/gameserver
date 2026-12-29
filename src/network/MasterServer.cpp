@@ -1,4 +1,6 @@
 #include "network/MasterServer.hpp"
+#include <functional>
+#include <thread>
 
 extern std::atomic<bool> g_shutdown;
 
@@ -17,6 +19,9 @@ void MasterServer::Initialize()
     processPool_.SetMasterMessageHandler([this](int workerId, uint32_t corrId,
         uint64_t sessionId, uint16_t msgType, const std::vector<uint8_t>& body) {
         router_.OnChildWorkerMessage(workerId, corrId, sessionId, msgType, body);
+    });
+    processPool_.SetGameLogicMessageHandler([this](const IPCEnvelope& env) {
+        router_.OnGameLogicResponse(env);
     });
     processPool_.SetWorker([this](int workerId, const WorkerGroupConfig& groupConfig, int masterReadFd) {
         WorkerClient(workerId, groupConfig, masterReadFd, configPath_);
@@ -45,6 +50,7 @@ void MasterServer::start_signal_read() {
 
 void MasterServer::Run()
 {
+    Logger::Debug("MasterServer::Run io={} tid={}", (void*)&io_, std::hash<std::thread::id>{}(std::this_thread::get_id()));
     io_.run();
     Logger::Trace("MasterServer::Run: io_context::run() returned");
 }
@@ -308,10 +314,10 @@ void MasterServer::GameLogicClient(int workerId, int masterFd, const std::string
         w.WriteInt32(data.z);
         uint32_t vertSize = static_cast<uint32_t>(data.vertices.size() * sizeof(float));
         w.WriteUInt32(vertSize);
-        w.WriteBytes(reinterpret_cast<const uint8_t*>(data.vertices.data()), vertSize);
+        w.WriteRaw(reinterpret_cast<const uint8_t*>(data.vertices.data()), vertSize);
         uint32_t idxSize = static_cast<uint32_t>(data.indices.size() * sizeof(uint32_t));
         w.WriteUInt32(idxSize);
-        w.WriteBytes(reinterpret_cast<const uint8_t*>(data.indices.data()), idxSize);
+        w.WriteRaw(reinterpret_cast<const uint8_t*>(data.indices.data()), idxSize);
         w.WriteUInt32(data.lod);
         sendToMaster(session_id, BinaryProtocol::MESSAGE_TYPE_CHUNK_DATA, w.GetBuffer());
     });

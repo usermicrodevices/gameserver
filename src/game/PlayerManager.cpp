@@ -40,7 +40,12 @@ void PlayerManager::Shutdown() {
 
 std::shared_ptr<Player> PlayerManager::CreatePlayer(const std::string& username, const std::string& password) {
     static std::atomic<int64_t> nextPlayerId{1000000};
-    int64_t playerId = nextPlayerId++;
+    static const int64_t process_offset = []() {
+        auto now = std::chrono::system_clock::now().time_since_epoch();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        return (ms % 1000000) * 1000000LL;
+    }();
+    int64_t playerId = process_offset + nextPlayerId++;
 
     auto player = std::make_shared<Player>(playerId, username, password);
 
