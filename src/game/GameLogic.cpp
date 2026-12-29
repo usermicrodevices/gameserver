@@ -182,8 +182,8 @@ std::shared_ptr<Player> GameLogic::GetPlayer(uint64_t player_id) {
     return PlayerManager::GetInstance().GetPlayer(player_id);
 }
 
-CollisionResult GameLogic::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId) {
-    return LogicEntity::GetInstance().CheckCollision(position, radius, excludeEntityId);
+CollisionResult GameLogic::CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId, std::chrono::milliseconds timeout) {
+    return LogicEntity::GetInstance().CheckCollision(position, radius, excludeEntityId, timeout);
 }
 
 bool GameLogic::Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit) {
@@ -207,6 +207,7 @@ void GameLogic::CreateLootEntity(const glm::vec3& position, std::shared_ptr<Loot
 
 void GameLogic::SendPositionCorrection(uint64_t session_id, const glm::vec3& position, const glm::vec3& velocity) {
     BinaryProtocol::BinaryWriter w;
+    w.WriteUInt16(BinaryProtocol::MESSAGE_TYPE_PLAYER_POSITION_CORRECTION);
     w.WriteVector3(position);
     w.WriteVector3(velocity);
     w.WriteUInt64(GetCurrentTimestamp());
@@ -307,6 +308,10 @@ void GameLogic::OnPlayerConnected(uint64_t session_id, uint64_t player_id) {
         auto allPlayers = pm.GetAllPlayers();
         for (auto& other : allPlayers) {
             if (other->GetId() == player_id) continue;
+            // Only announce players that are actually connected; saved
+            // offline players in the DB would otherwise stay as ghosts for
+            // every newly joined client.
+            if (!other->IsOnline()) continue;
             if (glm::distance(other->GetPosition(), player->GetPosition()) > interestRadius) continue;
             PlayerSpawnData data;
             data.timestamp = GetCurrentTimestamp();
@@ -335,6 +340,10 @@ void GameLogic::OnPlayerDisconnected(uint64_t session_id) {
         {"player_id", player_id}
     });
     LogicCore::OnPlayerDisconnected(session_id);
+    // Keep PlayerManager's session/online bookkeeping in sync too; otherwise
+    // the player stays "online" after disconnecting and is announced as a
+    // ghost to every client that joins later.
+    PlayerManager::GetInstance().PlayerDisconnected(session_id);
 }
 
 void GameLogic::SetSendCollisionResponseCallback(std::function<void(uint64_t, const CollisionResult&)> cb) {
@@ -353,6 +362,7 @@ void GameLogic::OnCollisionCheck(const CollisionData& data) {
 void GameLogic::SyncNearbyEntitiesToPlayer(uint64_t session_id, const glm::vec3& position) {
     auto nearbyEntities = EntityManager::GetInstance().GetEntitiesInRadius(position, 100.0f);
     BinaryProtocol::BinaryWriter w;
+    w.WriteUInt16(BinaryProtocol::MESSAGE_TYPE_ENTITY_SYNC);
     w.WriteUInt64(GetCurrentTimestamp());
     w.WriteUInt32(static_cast<uint32_t>(nearbyEntities.size()));
     for (uint64_t id : nearbyEntities) {
@@ -733,25 +743,33 @@ void GameLogic::OnRemotePlayerPosition(const PlayerPositionData& data) {
 }
 
 void GameLogic::OnPlayerPosition(const PlayerPositionData& data) {
+    Logger::Debug("OnPlayerPosition: player_id={} session={} pos=({:.2f},{:.2f},{:.2f})", data.player_id, data.session_id, data.position.x, data.position.y, data.position.z);
     auto player = GetPlayer(data.player_id);
-    if (!player) return;
+    if (!player) {
+        Logger::Warn("OnPlayerPosition: GetPlayer({}) returned null", data.player_id);
+        return;
+    }
     float collisionRadius = 0.5f;
-    CollisionResult collision = CheckCollision(data.position, collisionRadius, data.player_id);
+    CollisionResult collision = CheckCollision(data.position, collisionRadius, data.player_id, std::chrono::milliseconds(250));
     glm::vec3 finalPos = data.position;
     if (collision.collided) {
         finalPos += collision.resolution;
     }
     player->SetPosition(finalPos);
-    {
-        std::lock_guard<std::mutex> lock(world_generation_mutex_);
-        pendingWorldGeneration_.emplace(data.player_id, finalPos);
-    }
-    //GenerateWorldAroundPlayer(data.player_id, finalPos);
+    // Broadcast early: clients need positions and this must not wait on world-gen locks.
     if (broadcastPlayerPositionCb_) {
         PlayerPositionData broadcastData = data;
         broadcastData.position = finalPos;
         broadcastPlayerPositionCb_(broadcastData, 100.0f);
     }
+    // Best-effort world-gen queue: never block the position/broadcast path.
+    {
+        std::unique_lock<std::timed_mutex> lock(world_generation_mutex_, std::defer_lock);
+        if (lock.try_lock_for(std::chrono::milliseconds(100))) {
+            pendingWorldGeneration_.emplace(data.player_id, finalPos);
+        }
+    }
+    //GenerateWorldAroundPlayer(data.player_id, finalPos);
     FirePythonEvent("player_move_3d", {
         {"player_id", data.player_id},
         {"x", finalPos.x}, {"y", finalPos.y}, {"z", finalPos.z},
@@ -1095,7 +1113,7 @@ void GameLogic::GameLoop() {
                     sendPlayersUpdateCb_(player->GetSessionId(), update);
                 }
             }
-            std::unique_lock<std::mutex> lk(world_generation_mutex_, std::defer_lock);
+            std::unique_lock<std::timed_mutex> lk(world_generation_mutex_, std::defer_lock);
             if (lk.try_lock()){
                 while (!pendingWorldGeneration_.empty()) {
                     auto [pid, pos] = pendingWorldGeneration_.front();

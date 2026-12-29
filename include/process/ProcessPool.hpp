@@ -73,6 +73,7 @@ public:
     void WaitForWorkers();
 
     void SetMasterMessageHandler(ProcessWorker::MasterMessageHandler handler);
+    void SetGameLogicMessageHandler(std::function<void(const IPCEnvelope&)> handler);
     bool SendReplyToWorker(int workerId, uint32_t correlationId, const std::vector<uint8_t>& binaryData);
     bool PushToWorker(int workerId, uint64_t sessionId, const std::vector<uint8_t>& binaryData);
 
@@ -86,6 +87,7 @@ private:
     std::vector<WorkerGroupConfig> groups_;
     std::vector<std::shared_ptr<ProcessWorker>> workers_;
     std::function<void(int, const WorkerGroupConfig&, int)> worker_;
+    std::function<void(const IPCEnvelope&)> gameLogicHandler_;
     std::function<void(int, int)> gameLogicWorkerFunc_;
     int gameLogicWorkerId_ = -1;
     std::atomic<bool> running_{false};

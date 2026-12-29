@@ -31,7 +31,7 @@ public:
 
     GameEntity* GetEntity(uint64_t entityId);
 
-    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId = 0);
+    CollisionResult CheckCollision(const glm::vec3& position, float radius, uint64_t excludeEntityId = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& hit);
     void UpdateCollisions(float deltaTime);
 

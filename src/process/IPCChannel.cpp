@@ -1,5 +1,9 @@
 #include "process/IPCChannel.hpp"
 #include "logging/Logger.hpp"
+#include <atomic>
+#include <cstring>
+#include <functional>
+#include <thread>
 
 IPCChannel::IPCChannel(asio::io_context& io, int fd)
     : io_(io), stream_(io) {
@@ -15,11 +19,41 @@ IPCChannel::~IPCChannel() {
 void IPCChannel::Start(std::function<void(const IPCEnvelope&)> onMessage) {
     onMessage_ = std::move(onMessage);
     stopped_ = false;
+    if (offload_ && !handlerThread_.joinable()) {
+        handlerThread_ = std::thread([this]() { handlerLoop(); });
+    }
     doRead();
+}
+
+void IPCChannel::handlerLoop() {
+    for (;;) {
+        IPCEnvelope env;
+        {
+            std::unique_lock<std::mutex> lock(queueMutex_);
+            queueCv_.wait(lock, [this]() { return handlerStopping_ || !queue_.empty(); });
+            if (queue_.empty() && handlerStopping_) return;
+            env = std::move(queue_.front());
+            queue_.pop_front();
+        }
+        if (onMessage_) {
+            try {
+                onMessage_(env);
+            } catch (const std::exception& e) {
+                Logger::Error("IPC handler exception (type={}): {}", env.messageType, e.what());
+            } catch (...) {
+                Logger::Error("IPC handler unknown exception (type={})", env.messageType);
+            }
+        }
+    }
 }
 
 void IPCChannel::Stop() {
     if (stopped_.exchange(true)) return;
+    if (offload_ && handlerThread_.joinable()) {
+        handlerStopping_ = true;
+        queueCv_.notify_all();
+        handlerThread_.join();
+    }
     std::error_code ec;
     stream_.cancel(ec);
     stream_.close(ec);
@@ -70,7 +104,11 @@ void IPCChannel::doRead() {
     auto lengthBuf = std::make_shared<uint32_t>(0);
     asio::async_read(stream_, asio::buffer(lengthBuf.get(), sizeof(uint32_t)),
     [self, lengthBuf](std::error_code ec, std::size_t) {
-        if (ec || self->stopped_) return;
+        if (ec) {
+            Logger::Error("IPC READ length ec={} len={}", ec.message(), ec.value());
+            return;
+        }
+        if (self->stopped_) return;
         uint32_t msgLen = ntohl(*lengthBuf);
         if (msgLen == 0 || msgLen > BinaryProtocol::MAX_MESSAGE_SIZE) {
             self->doRead();
@@ -79,10 +117,27 @@ void IPCChannel::doRead() {
         auto msgBuffer = std::make_shared<std::vector<uint8_t>>(msgLen);
         asio::async_read(self->stream_, asio::buffer(*msgBuffer),
         [self, msgBuffer](std::error_code ec, std::size_t) {
-            if (ec || self->stopped_) return;
+            if (ec) {
+                Logger::Error("IPC READ payload ec={} len={}", ec.message(), ec.value());
+                return;
+            }
+            if (self->stopped_) return;
             IPCEnvelope env = decodeFrame(msgBuffer->data(), msgBuffer->size());
-            if (self->onMessage_) {
-                self->onMessage_(env);
+            bool doOffload = self->offload_ && (!self->shouldOffload_ || self->shouldOffload_(env));
+            if (doOffload) {
+                {
+                    std::lock_guard<std::mutex> lock(self->queueMutex_);
+                    self->queue_.push_back(env);
+                }
+                self->queueCv_.notify_one();
+            } else if (self->onMessage_) {
+                try {
+                    self->onMessage_(env);
+                } catch (const std::exception& e) {
+                    Logger::Error("IPC onMessage_ exception (type={}): {}", env.messageType, e.what());
+                } catch (...) {
+                    Logger::Error("IPC onMessage_ unknown exception (type={})", env.messageType);
+                }
             }
             self->doRead();
         });
@@ -90,21 +145,28 @@ void IPCChannel::doRead() {
 }
 
 void IPCChannel::doWrite() {
-    std::vector<uint8_t> data;
+    std::shared_ptr<std::vector<uint8_t>> data;
     {
         std::lock_guard<std::mutex> lock(writeMutex_);
         if (writeQueue_.empty()) {
             writing_ = false;
             return;
         }
-        data = std::move(writeQueue_.front());
+        data = std::make_shared<std::vector<uint8_t>>(std::move(writeQueue_.front()));
         writeQueue_.pop_front();
     }
     auto self = shared_from_this();
-    asio::async_write(stream_, asio::buffer(data),
+    asio::async_write(stream_, asio::buffer(*data),
     [self, data](std::error_code ec, std::size_t) {
         if (ec) {
             Logger::Error("IPCChannel::doWrite failed: {}", ec.message());
+            // Reset the queue state so the channel can recover from a failed
+            // asynchronous write instead of staying permanently stalled.
+            {
+                std::lock_guard<std::mutex> lock(self->writeMutex_);
+                self->writeQueue_.clear();
+                self->writing_ = false;
+            }
             return;
         }
         self->doWrite();
